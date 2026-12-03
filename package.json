@@ -69,12 +69,13 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsup",
-    "clean": "rm -rf dist",
+    "build": "npm run clean && tsup",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:package": "npm run build && node --test test/package-loading.test.mjs",
     "test:coverage": "vitest run --coverage",
-    "test:ci": "npm run typecheck && npm run test"
+    "test:ci": "npm run typecheck && npm run test && npm run test:package"
   },
   "dependencies": {
     "canonicalize": "^2.1.0",
