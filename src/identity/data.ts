@@ -28,123 +28,61 @@ export function parseJsonStrict(input: string): unknown {
     throw new OmaTrustError("INVALID_INPUT", "Input must be a string");
   }
 
-  // First pass: detect duplicate keys by scanning object literals
-  const seen = new Map<string, Set<string>>();
-  let pathStack: string[] = [];
-  let depth = 0;
+  // Let the platform validate JSON syntax; scan the original text before returning
+  // so duplicate names are still visible even though JSON.parse collapses them.
+  let value: unknown;
+  try {
+    value = JSON.parse(input);
+  } catch {
+    throw new OmaTrustError("INVALID_INPUT", "Input is not valid JSON");
+  }
 
-  // Use a reviver to track keys at each depth
-  const keyTracker = new Map<number, Set<string>>();
-
-  // Parse with a reviver that tracks keys per object depth
-  // JSON.parse calls the reviver bottom-up, so we use a different approach:
-  // scan the raw string for duplicate keys using a state machine.
   const duplicateKeys = detectDuplicateKeys(input);
   if (duplicateKeys.length > 0) {
     throw new OmaTrustError(
       "INVALID_INPUT",
-      `Duplicate JSON key${duplicateKeys.length > 1 ? "s" : ""} detected: ${duplicateKeys.map(k => `"${k}"`).join(", ")}`,
+      `Duplicate JSON key${duplicateKeys.length > 1 ? "s" : ""} detected: ${duplicateKeys.map(k => JSON.stringify(k)).join(", ")}`,
       { duplicateKeys }
     );
   }
-
-  try {
-    return JSON.parse(input);
-  } catch {
-    throw new OmaTrustError("INVALID_INPUT", "Input is not valid JSON");
-  }
+  return value;
 }
 
-/**
- * Detect duplicate keys in a JSON string.
- * Returns an array of key names that appear more than once in any single object.
- */
+/** Scan syntactically valid JSON, comparing decoded member names per object. */
 function detectDuplicateKeys(input: string): string[] {
-  const duplicates: string[] = [];
-  // Stack of sets — each set tracks keys for the current object nesting level
-  const objectKeyStack: Set<string>[] = [];
-  let inString = false;
-  let escaped = false;
-  let currentKey = "";
-  let collectingKey = false;
-  let afterColon = false;
-  let i = 0;
+  const duplicates = new Set<string>();
+  // Arrays have no member names; null keeps their nesting separate from objects.
+  const containers: (Set<string> | null)[] = [];
 
-  while (i < input.length) {
+  for (let i = 0; i < input.length; i++) {
     const ch = input[i];
-
-    if (escaped) {
-      if (collectingKey) currentKey += ch;
-      escaped = false;
-      i++;
-      continue;
-    }
-
-    if (ch === "\\") {
-      escaped = true;
-      if (collectingKey) currentKey += ch;
-      i++;
-      continue;
-    }
-
     if (ch === '"') {
-      if (!inString) {
-        inString = true;
-        // If we're in an object context and not after a colon, this is a key
-        if (objectKeyStack.length > 0 && !afterColon) {
-          collectingKey = true;
-          currentKey = "";
-        }
-      } else {
-        inString = false;
-        if (collectingKey) {
-          collectingKey = false;
-          const keySet = objectKeyStack[objectKeyStack.length - 1];
-          if (keySet.has(currentKey)) {
-            if (!duplicates.includes(currentKey)) {
-              duplicates.push(currentKey);
-            }
-          } else {
-            keySet.add(currentKey);
-          }
+      const start = i;
+      // Skip the complete string token, including escaped quotes/backslashes.
+      for (i++; i < input.length; i++) {
+        if (input[i] === "\\") i++;
+        else if (input[i] === '"') break;
+      }
+      const end = i + 1;
+      let next = end;
+      while (next < input.length && /\s/.test(input[next])) next++;
+      // In valid JSON only an object member name can be followed by a colon.
+      if (input[next] === ":") {
+        const keys = containers[containers.length - 1];
+        if (keys) {
+          const key: string = JSON.parse(input.slice(start, end));
+          if (keys.has(key)) duplicates.add(key);
+          else keys.add(key);
         }
       }
-      i++;
-      continue;
+    } else if (ch === "{" || ch === "[") {
+      containers.push(ch === "{" ? new Set<string>() : null);
+      assertDepthLimit(containers.length);
+    } else if (ch === "}" || ch === "]") {
+      containers.pop();
     }
-
-    if (inString) {
-      if (collectingKey) currentKey += ch;
-      i++;
-      continue;
-    }
-
-    // Outside string
-    if (ch === "{") {
-      objectKeyStack.push(new Set());
-      assertDepthLimit(objectKeyStack.length);
-      afterColon = false;
-    } else if (ch === "}") {
-      objectKeyStack.pop();
-      afterColon = objectKeyStack.length > 0; // restore parent context
-    } else if (ch === "[") {
-      // Arrays don't have keys — push a sentinel
-      objectKeyStack.push(new Set(["__array__"]));
-      assertDepthLimit(objectKeyStack.length);
-      afterColon = false;
-    } else if (ch === "]") {
-      objectKeyStack.pop();
-      afterColon = objectKeyStack.length > 0;
-    } else if (ch === ":") {
-      afterColon = true;
-    } else if (ch === ",") {
-      afterColon = false;
-    }
-
-    i++;
   }
-
-  return duplicates;
+  return [...duplicates];
 }
 
 /**
@@ -189,7 +127,10 @@ export function assertJsonSafe(value: unknown, path: string = "$", depth: number
         }
         return;
       }
-      // Plain object
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype !== Object.prototype && prototype !== null) {
+        throw new OmaTrustError("INVALID_INPUT", `Non-JSON-safe value at ${path}: expected a plain object or array`);
+      }
       for (const [key, val] of Object.entries(value)) {
         assertJsonSafe(val, `${path}.${key}`, depth + 1);
       }
