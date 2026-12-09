@@ -1,5 +1,5 @@
 import { keccak256, sha256, toUtf8Bytes } from "ethers";
-import { canonicalizeJson } from "../identity/data";
+import { canonicalizeJson, parseJsonStrict } from "../identity/data";
 import { OmaTrustError } from "../shared/errors";
 
 type Hex = `0x${string}`;
@@ -21,8 +21,9 @@ async function fetchJson(url: string): Promise<unknown> {
   }
 
   try {
-    return await response.json();
+    return parseJsonStrict(await response.text());
   } catch (err) {
+    if (err instanceof OmaTrustError) throw err;
     throw new OmaTrustError("INVALID_INPUT", "Response body is not valid JSON", { url, err });
   }
 }

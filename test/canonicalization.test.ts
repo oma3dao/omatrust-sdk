@@ -9,6 +9,34 @@ import {
 
 describe("identity/data – strict JSON parsing and canonicalization", () => {
   describe("parseJsonStrict", () => {
+    it.each([
+      String.raw`{"a":1,"\u0061":2}`,
+      String.raw`{"outer":[{"a":1,"\u0061":2}]}`,
+      String.raw`{"a/b":1,"a\/b":2}`,
+      String.raw`{"\n":1,"\u000a":2}`,
+    ])("rejects equivalent escaped duplicate keys: %s", (input) => {
+      expect(() => parseJsonStrict(input)).toThrow(expect.objectContaining({
+        code: "INVALID_INPUT",
+        message: expect.stringContaining("Duplicate JSON key"),
+      }));
+    });
+
+    it.each([
+      '["x","x"]',
+      '["__array__"]',
+      '{"items":["x","x",["__array__"]],"x":1}',
+      '[{"a":1},{"a":2}]',
+      String.raw`{"a\"b":"a\"b","a\\b":["}",":","{"]}`,
+    ])("accepts valid array and string contents: %s", (input) => {
+      expect(parseJsonStrict(input)).toEqual(JSON.parse(input));
+    });
+
+    it.each(['{"a":1,}', '{"a":NaN}', '{"a":Infinity}', "{'a':1}", '{/*comment*/"a":1}'])(
+      "rejects non-standard JSON: %s", (input) => {
+        expect(() => parseJsonStrict(input)).toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+      }
+    );
+
     it("parses valid JSON correctly", () => {
       expect(parseJsonStrict('{"a":1,"b":2}')).toEqual({ a: 1, b: 2 });
     });
@@ -84,15 +112,13 @@ describe("identity/data – strict JSON parsing and canonicalization", () => {
       expect(parseJsonStrict("null")).toBe(null);
     });
 
-    it("rejects JSON exceeding max nesting depth", () => {
-      // 33 levels of nesting exceeds the limit of 32
-      const deep = "{".repeat(33) + '"a":1' + "}".repeat(33);
-      expect(() => parseJsonStrict(deep)).toThrow(OmaTrustError);
-      try {
-        parseJsonStrict(deep);
-      } catch (err) {
-        expect((err as OmaTrustError).message).toContain("nesting depth");
-      }
+    it.each([
+      '{"a":'.repeat(33) + '1' + '}'.repeat(33),
+      '['.repeat(33) + '1' + ']'.repeat(33),
+    ])("rejects JSON exceeding max nesting depth: %s", (deep) => {
+      expect(() => parseJsonStrict(deep)).toThrow(expect.objectContaining({
+        code: "INVALID_INPUT", message: expect.stringContaining("nesting depth"),
+      }));
     });
 
     it("accepts JSON at exactly max nesting depth", () => {
@@ -106,6 +132,16 @@ describe("identity/data – strict JSON parsing and canonicalization", () => {
   });
 
   describe("assertJsonSafe – in-memory JSON safety", () => {
+    it.each([new Map([["a", 1]]), new Set([1]), new Number(1)])(
+      "rejects non-plain objects instead of silently losing their contents: %s", (value) => {
+        expect(() => canonicalizeJson({ value })).toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+      }
+    );
+
+    it("accepts objects with a null prototype", () => {
+      expect(canonicalizeJson(Object.assign(Object.create(null), { a: 1 }))).toBe('{"a":1}');
+    });
+
     it("accepts valid JSON-safe values", () => {
       expect(() => assertJsonSafe({ a: 1, b: "hello", c: true, d: null, e: [1, 2] })).not.toThrow();
     });

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { hashCanonicalizedJson } from "../src/identity/data";
 import { OmaTrustError } from "../src/shared/errors";
 import {
   computeDataHashFromUrl,
@@ -18,10 +19,28 @@ describe("app-registry/data-hash", () => {
   });
 
   describe("computeDataHashFromUrl", () => {
+    describe.each(["keccak256", "sha256"] as const)("strict fetched JSON (%s)", (algorithm) => {
+      it.each([
+        '{"a":1,"a":2}',
+        String.raw`{"outer":[{"a":1,"\u0061":2}]}`,
+      ])("rejects duplicate keys before hashing: %s", async (body) => {
+        fetchMock.mockResolvedValueOnce(new Response(body));
+        await expect(computeDataHashFromUrl("https://example.com/data.json", algorithm))
+          .rejects.toMatchObject({ code: "INVALID_INPUT", message: expect.stringContaining("Duplicate JSON key") });
+      });
+
+      it("hashes valid repeated array strings without changing their content", async () => {
+        const data = { items: ["x", "x", "__array__"], b: 2, a: 1 };
+        fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(data)));
+        await expect(computeDataHashFromUrl("https://example.com/data.json", algorithm))
+          .resolves.toBe(hashCanonicalizedJson(data, algorithm));
+      });
+    });
+
     it("fetches JSON and returns keccak256 hash", async () => {
       fetchMock.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ name: "test", version: "1.0" })
+        text: () => Promise.resolve(JSON.stringify({ name: "test", version: "1.0" }))
       });
 
       const hash = await computeDataHashFromUrl("https://example.com/data.json", "keccak256");
@@ -31,7 +50,7 @@ describe("app-registry/data-hash", () => {
     it("fetches JSON and returns sha256 hash", async () => {
       fetchMock.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ name: "test" })
+        text: () => Promise.resolve(JSON.stringify({ name: "test" }))
       });
 
       const hash = await computeDataHashFromUrl("https://example.com/data.json", "sha256");
@@ -42,14 +61,14 @@ describe("app-registry/data-hash", () => {
       const data = { b: 2, a: 1 };
       fetchMock.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve(data)
+        text: () => Promise.resolve(JSON.stringify(data))
       });
       const hash1 = await computeDataHashFromUrl("https://example.com/1.json", "keccak256");
 
       // Same data, different key order → same JCS → same hash
       fetchMock.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ a: 1, b: 2 })
+        text: () => Promise.resolve(JSON.stringify({ a: 1, b: 2 }))
       });
       const hash2 = await computeDataHashFromUrl("https://example.com/2.json", "keccak256");
 
@@ -114,14 +133,10 @@ describe("app-registry/data-hash", () => {
     it("throws INVALID_INPUT for non-JSON response", async () => {
       fetchMock.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.reject(new SyntaxError("invalid json"))
+        text: () => Promise.resolve("{invalid json}")
       });
-      try {
-        await computeDataHashFromUrl("https://example.com/bad.json", "keccak256");
-      } catch (err) {
-        expect(err).toBeInstanceOf(OmaTrustError);
-        expect((err as OmaTrustError).code).toBe("INVALID_INPUT");
-      }
+      await expect(computeDataHashFromUrl("https://example.com/bad.json", "keccak256"))
+        .rejects.toMatchObject({ code: "INVALID_INPUT" });
     });
   });
 
@@ -131,7 +146,7 @@ describe("app-registry/data-hash", () => {
       // Fetch twice: once for computeDataHashFromUrl (via verifyDataUrlHash), once to get expected
       fetchMock.mockResolvedValue({
         ok: true,
-        json: () => Promise.resolve(data)
+        text: () => Promise.resolve(JSON.stringify(data))
       });
 
       const expectedHash = await computeDataHashFromUrl("https://example.com/data.json", "keccak256");
@@ -142,7 +157,7 @@ describe("app-registry/data-hash", () => {
     it("returns false when hash does not match", async () => {
       fetchMock.mockResolvedValueOnce({
         ok: true,
-        json: () => Promise.resolve({ name: "test" })
+        text: () => Promise.resolve(JSON.stringify({ name: "test" }))
       });
 
       const wrongHash = "0x" + "ff".repeat(32) as `0x${string}`;
@@ -154,7 +169,7 @@ describe("app-registry/data-hash", () => {
       const data = { name: "test" };
       fetchMock.mockResolvedValue({
         ok: true,
-        json: () => Promise.resolve(data)
+        text: () => Promise.resolve(JSON.stringify(data))
       });
 
       const hash = await computeDataHashFromUrl("https://example.com/data.json", "keccak256");
